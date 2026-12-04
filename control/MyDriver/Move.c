@@ -1,4 +1,4 @@
-﻿#include "Move.h"
+#include "Move.h"
 #include "servo.h"
 
 /* 运动模块把动作拆成多个步骤，每次由主循环调用 Move_Process 推进。
@@ -172,7 +172,15 @@ static void Process_Right(void) {
 static void Process_Sleep(void) {
     if (!Check_Delay()) return;
     switch (g_move_ctrl.step) {
-        case 0: Servo_SetAngle1(20); Servo_SetAngle2(20); Servo_SetAngle3(160); Servo_SetAngle4(160); g_move_ctrl.delay_ms = 500; g_move_ctrl.step++; break;
+        case 0:
+            /* 实机校准：两条前腿朝前，两条后腿朝后。 */
+            Servo_SetAngle1(20); /* 右前 */
+            Servo_SetAngle2(20); /* 左前 */
+            Servo_SetAngle3(160); /* 右后 */
+            Servo_SetAngle4(160);  /* 左后 */
+            g_move_ctrl.delay_ms = 500;
+            g_move_ctrl.step++;
+            break;
         case 1: Check_Repeat_And_Continue(); break;
     }
 }
