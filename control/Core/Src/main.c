@@ -8,7 +8,7 @@
 /* USER CODE END Header */
 /* CubeMX 生成的头文件提供 HAL 接口、板级引脚定义和各外设初始化声明。
  * DMA（直接存储器访问）可由硬件把串口收到的字节搬到内存，省去 CPU 逐字节搬运。
- * UART（通用异步收发器）用于串口通信。本工程使用 USART3 的异步模式接收命令。
+ * UART（通用异步收发器）用于串口通信。USART3 接收语音命令，USART2 连接蓝牙。
  */
 /* 头文件 ------------------------------------------------------------------*/
 #include "main.h"
@@ -31,6 +31,14 @@
 #include "NRF24L01.h"
 #include <time.h>
 #include <stdlib.h>
+#include <string.h>
+
+/* 测试共用 PC13 或独占启动流程，Keil 中一次只启用一个。 */
+#if (defined(NRF24_ECHO_TEST) + defined(NRF24_CONTROL_LED_TEST) + \
+     defined(BLUETOOTH_ECHO_TEST) + defined(BLUETOOTH_CONTROL_LED_TEST) + \
+     defined(OLED_72MHZ_TEST)) > 1
+#error Enable only one control board test mode
+#endif
 /* OLED_Slow_Down 由 TIM4 定时器中断累加。定时器中断是硬件到达设定周期后通知 CPU 执行的处理。
  * display_buf 和 buf 是两个 32 字节字符数组，当前文件没有读写它们。
  * rx_data 是 USART3 接收 DMA 写入的 256 字节缓冲区。
@@ -71,10 +79,11 @@ void SystemClock_Config(void);
 
 /* 私有用户代码 ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#if defined(NRF24_ECHO_TEST) || defined(NRF24_CONTROL_LED_TEST)
+#if defined(NRF24_ECHO_TEST) || defined(NRF24_CONTROL_LED_TEST) || \
+    defined(BLUETOOTH_ECHO_TEST) || defined(BLUETOOTH_CONTROL_LED_TEST)
 /* 常见蓝板的 PC13 板载 LED 为低电平点亮。每两秒重复一组闪灯，
    组内每 300 ms 一闪。状态变化时立刻从新的一组开始。 */
-static void ShowRadioStatus(uint8_t flashes)
+static void ShowStatusLED(uint8_t flashes)
 {
     static uint8_t previous;
     static uint32_t phaseStarted;
@@ -92,7 +101,7 @@ static void ShowRadioStatus(uint8_t flashes)
                       ? GPIO_PIN_RESET : GPIO_PIN_SET);
 }
 
-static void InitRadioStatusLED(void)
+static void InitStatusLED(void)
 {
     GPIO_InitTypeDef led = {0};
 
@@ -118,7 +127,7 @@ static void RunRadioEchoTest(void)
     uint8_t flashes = 1U;
 
     MX_GPIO_Init();
-    InitRadioStatusLED();
+    InitStatusLED();
     MX_SPI1_Init();
     HAL_Delay(120); /* 给无线模块留出上电复位时间。 */
     (void)NRF24_Init();
@@ -127,7 +136,7 @@ static void RunRadioEchoTest(void)
     {
         /* 1 闪：模块离线；2 闪：在线等包；3 闪：包长度异常；
            4 闪：收到有效包但回传失败；5 闪：回传获得无线应答。 */
-        ShowRadioStatus(NRF24_Online ? (flashes == 1U ? 2U : flashes) : 1U);
+        ShowStatusLED(NRF24_Online ? (flashes == 1U ? 2U : flashes) : 1U);
         if (NRF24_ReceiveFrame(packet) != HAL_OK)
         {
             HAL_Delay(1);
@@ -258,11 +267,228 @@ static uint8_t IsValidCommand(uint8_t command)
            (command >= 0x10U && command <= 0x12U);
 }
 
-static void ApplyCommand(uint8_t cmd, uint8_t wireless)
+/* 蓝牙 DMA 缓冲区与语音独立。主循环只取走最新有效单字节指令。 */
+static uint8_t bluetoothRx[256];
+static volatile uint8_t bluetoothPending;
+static volatile uint8_t bluetoothCommand;
+static volatile uint8_t bluetoothRxRetry;
+volatile uint32_t Bluetooth_RxCount;
+volatile uint8_t Bluetooth_LastCommand;
+volatile uint32_t Bluetooth_ValidCount;
+volatile uint32_t Bluetooth_InvalidCount;
+volatile uint32_t Bluetooth_RxErrors;
+volatile uint32_t Bluetooth_EchoTxCount;
+/* 回显结果：-1 尚未发送，0 成功，1 错误，2 忙，3 超时（HAL 状态值）。 */
+volatile int32_t Bluetooth_EchoTxResult = -1;
+
+typedef enum
+{
+    CONTROL_NONE, CONTROL_VOICE, CONTROL_NRF24, CONTROL_BLUETOOTH
+} ControlSource;
+volatile ControlSource CurrentControlSource;
+
+static void StartBluetoothRx(void)
+{
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, bluetoothRx, sizeof(bluetoothRx)) == HAL_OK)
+        __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
+    else
+    {
+        ++Bluetooth_RxErrors;
+        bluetoothRxRetry = 1U;
+    }
+}
+
+static void ServiceBluetoothRx(void)
+{
+    /* HAL 错误回调只登记重启请求，主循环等接收状态复位后再试。 */
+    if (bluetoothRxRetry && huart2.RxState == HAL_UART_STATE_READY)
+    {
+        uint32_t mask = __get_PRIMASK();
+        __disable_irq();
+        bluetoothRxRetry = 0U;
+        StartBluetoothRx();
+        __set_PRIMASK(mask);
+    }
+}
+
+static void InitBluetooth(void)
+{
+    MX_USART2_UART_Init();
+    bluetoothRxRetry = 1U;
+    ServiceBluetoothRx();
+}
+
+#if defined(BLUETOOTH_ECHO_TEST) || defined(BLUETOOTH_CONTROL_LED_TEST)
+/* 每组完整显示后再切换。快速连续输入合并为最近一次待显示状态。 */
+static void ShowBluetoothStatus(uint8_t event, uint8_t received)
+{
+    static uint8_t current = 1U;
+    static uint8_t pending;
+    static uint8_t showReceive;
+    static uint32_t started;
+    uint32_t now = HAL_GetTick();
+
+    if (event != 0U)
+        pending = event;
+    if (received && current != 2U)
+        showReceive = 1U;
+    if ((current == 1U && pending != 0U) || now - started >= 2000U)
+    {
+        /* 收包与处理常在同一轮完成，先显示两闪再显示结果。 */
+        if (showReceive)
+        {
+            current = 2U;
+            showReceive = 0U;
+            if (pending == 2U)
+                pending = 0U;
+        }
+        else
+        {
+            current = pending ? pending : 1U;
+            pending = 0U;
+        }
+        started = now;
+    }
+    ShowStatusLED(current);
+}
+#endif
+
+#if defined(BLUETOOTH_ECHO_TEST)
+#define ECHO_SLOTS 4U
+/* 中断生产、主循环消费。读槽在发送结束前保持不变，留一个空槽区分满和空。 */
+static struct
+{
+    uint16_t size;
+    uint8_t bytes[sizeof(bluetoothRx)];
+} echoQueue[ECHO_SLOTS];
+static volatile uint8_t echoWrite;
+static volatile uint8_t echoRead;
+static volatile uint8_t echoTxActive;
+
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance == USART2)
+    {
+        Bluetooth_EchoTxResult = HAL_OK;
+        ++Bluetooth_EchoTxCount;
+        echoRead = (echoRead + 1U) % ECHO_SLOTS;
+        echoTxActive = 0U;
+    }
+}
+
+static void ServiceBluetoothEcho(void)
+{
+    if (!echoTxActive && echoRead != echoWrite)
+    {
+        uint32_t mask = __get_PRIMASK();
+        uint8_t slot = echoRead;
+        HAL_StatusTypeDef result;
+
+        __disable_irq();
+        result = HAL_UART_Transmit_DMA(&huart2, echoQueue[slot].bytes, echoQueue[slot].size);
+        if (result == HAL_OK)
+            echoTxActive = 1U;
+        else if (result != HAL_BUSY)
+        {
+            Bluetooth_EchoTxResult = result;
+            echoRead = (slot + 1U) % ECHO_SLOTS;
+        }
+        __set_PRIMASK(mask);
+    }
+}
+
+static void RunBluetoothEchoTest(void)
+{
+    uint32_t rxSeen = 0U, txSeen = 0U, errorsSeen = 0U;
+    int32_t resultSeen = -1;
+
+    InitStatusLED();
+    InitBluetooth();
+    while (1)
+    {
+        uint32_t rx = Bluetooth_RxCount;
+        uint32_t tx = Bluetooth_EchoTxCount;
+        uint32_t errors = Bluetooth_RxErrors;
+        int32_t result = Bluetooth_EchoTxResult;
+        uint8_t event = 0U;
+
+        ServiceBluetoothRx();
+        ServiceBluetoothEcho();
+        if (rx != rxSeen)
+            event = 2U;
+        if (tx != txSeen)
+            event = 3U;
+        if (errors != errorsSeen || (result != resultSeen && result > HAL_OK))
+            event = 4U;
+        ShowBluetoothStatus(event, rx != rxSeen);
+        rxSeen = rx;
+        txSeen = tx;
+        errorsSeen = errors;
+        resultSeen = result;
+    }
+}
+#endif
+
+/* USART2 错误由主循环恢复，USART3 保持原有错误处理。 */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance != USART2)
+        return;
+
+    if ((huart->ErrorCode & HAL_UART_ERROR_DMA) != 0U)
+    {
+        /* F1 HAL 的 DMA 错误可能使两个 UART 方向都结束。先撤销残留 DMA 请求。 */
+        (void)HAL_UART_Abort_IT(huart);
+#if defined(BLUETOOTH_ECHO_TEST)
+        if (echoTxActive)
+        {
+            Bluetooth_EchoTxResult = HAL_ERROR;
+            echoRead = (echoRead + 1U) % ECHO_SLOTS;
+            echoTxActive = 0U;
+        }
+#endif
+    }
+    ++Bluetooth_RxErrors;
+    bluetoothRxRetry = 1U;
+}
+
+static void OnBluetoothRx(uint16_t size)
+{
+    ++Bluetooth_RxCount;
+    if (size != 0U)
+        Bluetooth_LastCommand = bluetoothRx[0];
+
+#if defined(BLUETOOTH_ECHO_TEST)
+    uint8_t slot = echoWrite;
+    uint8_t next = (slot + 1U) % ECHO_SLOTS;
+    if (size == 0U || size > sizeof(bluetoothRx) || next == echoRead)
+        ++Bluetooth_RxErrors;
+    else
+    {
+        /* 原样保留二进制数据，包括零字节。发布后才重启 DMA。 */
+        memcpy(echoQueue[slot].bytes, bluetoothRx, size);
+        echoQueue[slot].size = size;
+        echoWrite = next;
+    }
+#else
+    if (size == 1U && IsValidCommand(bluetoothRx[0]))
+    {
+        bluetoothCommand = bluetoothRx[0];
+        bluetoothPending = 1U;
+        ++Bluetooth_ValidCount;
+    }
+    else
+        ++Bluetooth_InvalidCount;
+#endif
+    StartBluetoothRx();
+}
+
+static void ApplyCommand(uint8_t cmd, ControlSource source)
 {
     /* 即使不重启动作，也要更新控制来源并给有效无线运动命令续期。
-       语音接管后，旧的无线超时不会取消语音动作。 */
-    radioOwnsMotion = wireless && IsMotionCommand(cmd);
+       语音或蓝牙接管后，旧的无线超时立即失效。 */
+    CurrentControlSource = source;
+    radioOwnsMotion = source == CONTROL_NRF24 && IsMotionCommand(cmd);
     if (radioOwnsMotion)
         lastRadioCommandAt = HAL_GetTick();
 
@@ -292,7 +518,7 @@ static void ProcessCommands(void)
 {
     uint8_t command;
     uint8_t pending = TakeVoiceCommand(&command);
-    uint8_t wireless = 0U;
+    ControlSource source = CONTROL_VOICE;
     uint8_t received;
 
     /* 先采集已挂起的语音，再按 FIFO 顺序读取至多三包。
@@ -314,7 +540,7 @@ static void ProcessCommands(void)
             if (IsValidCommand(received))
             {
                 command = received;
-                wireless = 1U;
+                source = CONTROL_NRF24;
                 pending = 1U;
             }
         }
@@ -322,7 +548,7 @@ static void ProcessCommands(void)
 #if defined(NRF24_CONTROL_LED_TEST)
     /* 默认等候有效命令；保留最近一次有效无线命令的仲裁结果。 */
     static uint8_t controlFlashes = 2U;
-    if (wireless)
+    if (source == CONTROL_NRF24)
         controlFlashes = 3U;
     else if (NRF24_RxBadLength != badBefore)
         controlFlashes = 5U; /* 已收包，但包内不止一个有效字节或长度为零。 */
@@ -332,33 +558,69 @@ static void ProcessCommands(void)
     if (TakeVoiceCommand(&received))
     {
         command = received;
-        wireless = 0U;
+        source = CONTROL_VOICE;
         pending = 1U;
     }
+    /* 蓝牙邮箱最后读取；本轮只提交胜出的指令。 */
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    if (bluetoothPending)
+    {
+        command = bluetoothCommand;
+        bluetoothPending = 0U;
+        source = CONTROL_BLUETOOTH;
+        pending = 1U;
+    }
+#if defined(BLUETOOTH_CONTROL_LED_TEST)
+    uint32_t rx = Bluetooth_RxCount;
+    uint32_t bad = Bluetooth_InvalidCount;
+    uint32_t errors = Bluetooth_RxErrors;
+#endif
+    __set_PRIMASK(mask);
     if (pending)
-        ApplyCommand(command, wireless);
+        ApplyCommand(command, source);
+    ServiceBluetoothRx();
+
+#if defined(BLUETOOTH_CONTROL_LED_TEST)
+    static uint32_t rxSeen, badSeen, errorsSeen;
+    uint8_t event = 0U;
+
+    if (rx != rxSeen)
+        event = 2U;
+    if (bad != badSeen || errors != errorsSeen)
+        event = 3U;
+    if (source == CONTROL_BLUETOOTH)
+        event = 4U;
+    ShowBluetoothStatus(event, rx != rxSeen);
+    rxSeen = rx;
+    badSeen = bad;
+    errorsSeen = errors;
+#endif
 
 #if defined(NRF24_CONTROL_LED_TEST)
-    if (wireless)
+    if (source == CONTROL_NRF24)
         controlFlashes = 4U;
-    ShowRadioStatus(NRF24_Online ? controlFlashes : 1U);
+    ShowStatusLED(NRF24_Online ? controlFlashes : 1U);
 #endif
 
     if (radioOwnsMotion && HAL_GetTick() - lastRadioCommandAt >= RADIO_TIMEOUT_MS)
     {
         radioOwnsMotion = 0U;
+        CurrentControlSource = CONTROL_NONE;
         if (Move_IsBusy())
         {
             /* 停止步态，复用原有站立命令回到中立姿态，保持舵机 PWM。 */
-            ApplyCommand(0x03U, 0U);
+            ApplyCommand(0x03U, CONTROL_NONE);
         }
     }
 }
 
-/* USART3 空闲或 DMA 接收完成事件。应用仍只读取每轮接收的首字节。 */
+/* DMA 空闲或满缓冲区时按串口实例分发。语音协议仍只读取首字节。 */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
-    if (huart->Instance == USART3)
+    if (huart->Instance == USART2)
+        OnBluetoothRx(Size);
+    else if (huart->Instance == USART3)
     {
         if (Size > 0) {
             voiceByte = rx_data[0];
@@ -404,6 +666,9 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
+#if defined(BLUETOOTH_ECHO_TEST)
+  RunBluetoothEchoTest();
+#endif
 #if defined(NRF24_ECHO_TEST)
   /* 独立验证双向无线链路。保留 72 MHz 时钟，跳过 OLED 和舵机初始化。 */
   RunRadioEchoTest();
@@ -464,12 +729,13 @@ int main(void)
 	Move_Init();
     Move_Start_Continuous(MOVE_SLEEP, 1);
 
-#if defined(NRF24_CONTROL_LED_TEST)
-    InitRadioStatusLED();
+#if defined(NRF24_CONTROL_LED_TEST) || defined(BLUETOOTH_CONTROL_LED_TEST)
+    InitStatusLED();
 #endif
     /* 无线初始化失败也继续启用语音和 OLED。 */
     MX_SPI1_Init();
     (void)NRF24_Init();
+    InitBluetooth();
 
 	/* 启动 USART3 的首次接收。三个参数分别是串口句柄、DMA 写入的缓冲区和容量（256 字节）。
 	 * 即使收到的数据不足 256 字节，串口线检测到空闲也能通知应用处理本轮接收。

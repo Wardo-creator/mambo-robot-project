@@ -258,5 +258,26 @@ void USART3_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
+/* USART2 空闲和 DMA 收发完成事件交给 HAL 分发。 */
+extern UART_HandleTypeDef huart2;
+extern DMA_HandleTypeDef hdma_usart2_rx;
+extern DMA_HandleTypeDef hdma_usart2_tx;
+
+void USART2_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&huart2);
+}
+
+void DMA1_Channel6_IRQHandler(void)
+{
+  HAL_DMA_IRQHandler(&hdma_usart2_rx);
+}
+
+void DMA1_Channel7_IRQHandler(void)
+{
+  HAL_DMA_IRQHandler(&hdma_usart2_tx);
+}
+
+
 
 /* USER CODE END 1 */

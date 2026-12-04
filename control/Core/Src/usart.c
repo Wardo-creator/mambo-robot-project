@@ -5,6 +5,9 @@
 /* USER CODE END 0 */
 
 /* HAL 通过句柄保存外设实例、配置和收发状态。两个 DMA 句柄分别管理收发通道。 */
+UART_HandleTypeDef huart2;
+DMA_HandleTypeDef hdma_usart2_rx;
+DMA_HandleTypeDef hdma_usart2_tx;
 UART_HandleTypeDef huart3;
 DMA_HandleTypeDef hdma_usart3_rx;
 DMA_HandleTypeDef hdma_usart3_tx;
@@ -42,11 +45,68 @@ void MX_USART3_UART_Init(void)
 
 }
 
+/* 初始化 HC-05 数据串口，使用默认映射 PA2/PA3。 */
+void MX_USART2_UART_Init(void)
+{
+  huart2.Instance = USART2;
+  huart2.Init = (UART_InitTypeDef){
+    9600U, UART_WORDLENGTH_8B, UART_STOPBITS_1, UART_PARITY_NONE,
+    UART_MODE_TX_RX, UART_HWCONTROL_NONE, UART_OVERSAMPLING_16
+  };
+  if (HAL_UART_Init(&huart2) != HAL_OK)
+    Error_Handler();
+}
+
+/* 两个通道都按字节搬运，普通模式由空闲或传输完成事件结束。 */
+static void InitBluetoothDMA(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel,
+                             uint32_t direction)
+{
+  dma->Instance = channel;
+  dma->Init.Direction = direction;
+  dma->Init.PeriphInc = DMA_PINC_DISABLE;
+  dma->Init.MemInc = DMA_MINC_ENABLE;
+  dma->Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+  dma->Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+  dma->Init.Mode = DMA_NORMAL;
+  dma->Init.Priority = DMA_PRIORITY_LOW;
+  if (HAL_DMA_Init(dma) != HAL_OK)
+    Error_Handler();
+}
+
 /* 底层初始化回调，按句柄中的外设实例配置时钟、GPIO、DMA 和中断。 */
 void HAL_UART_MspInit(UART_HandleTypeDef* uartHandle)
 {
 
   GPIO_InitTypeDef GPIO_InitStruct = {0};
+  if (uartHandle->Instance == USART2)
+  {
+    __HAL_RCC_USART2_CLK_ENABLE();
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_DMA1_CLK_ENABLE();
+
+    GPIO_InitStruct.Pin = GPIO_PIN_2;
+    GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+    GPIO_InitStruct.Pin = GPIO_PIN_3;
+    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+    InitBluetoothDMA(&hdma_usart2_rx, DMA1_Channel6, DMA_PERIPH_TO_MEMORY);
+    InitBluetoothDMA(&hdma_usart2_tx, DMA1_Channel7, DMA_MEMORY_TO_PERIPH);
+    __HAL_LINKDMA(uartHandle, hdmarx, hdma_usart2_rx);
+    __HAL_LINKDMA(uartHandle, hdmatx, hdma_usart2_tx);
+
+    /* 串口和 DMA 使用相同抢占优先级，接收回调不会互相嵌套。 */
+    HAL_NVIC_SetPriority(DMA1_Channel6_IRQn, 0, 0);
+    HAL_NVIC_SetPriority(DMA1_Channel7_IRQn, 0, 0);
+    HAL_NVIC_SetPriority(USART2_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(DMA1_Channel6_IRQn);
+    HAL_NVIC_EnableIRQ(DMA1_Channel7_IRQn);
+    HAL_NVIC_EnableIRQ(USART2_IRQn);
+  }
+  else
   if(uartHandle->Instance==USART3)
   {
   /* USER CODE BEGIN USART3_MspInit 0 */
@@ -126,6 +186,17 @@ void HAL_UART_MspInit(UART_HandleTypeDef* uartHandle)
 void HAL_UART_MspDeInit(UART_HandleTypeDef* uartHandle)
 {
 
+  if (uartHandle->Instance == USART2)
+  {
+    HAL_NVIC_DisableIRQ(USART2_IRQn);
+    HAL_NVIC_DisableIRQ(DMA1_Channel6_IRQn);
+    HAL_NVIC_DisableIRQ(DMA1_Channel7_IRQn);
+    __HAL_RCC_USART2_CLK_DISABLE();
+    HAL_GPIO_DeInit(GPIOA, GPIO_PIN_2 | GPIO_PIN_3);
+    HAL_DMA_DeInit(uartHandle->hdmarx);
+    HAL_DMA_DeInit(uartHandle->hdmatx);
+  }
+  else
   if(uartHandle->Instance==USART3)
   {
   /* USER CODE BEGIN USART3_MspDeInit 0 */

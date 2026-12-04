@@ -30,6 +30,7 @@ extern "C" {
 /* USER CODE END Includes */
 
 /* usart.c 定义的共享句柄，主程序通过它发起串口接收。 */
+extern UART_HandleTypeDef huart2;
 extern UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN Private defines */
@@ -37,6 +38,7 @@ extern UART_HandleTypeDef huart3;
 /* USER CODE END Private defines */
 
 /* 配置串口及其底层资源。主程序应先初始化 DMA，再调用本函数。 */
+void MX_USART2_UART_Init(void);
 void MX_USART3_UART_Init(void);
 
 /* USER CODE BEGIN Prototypes */
