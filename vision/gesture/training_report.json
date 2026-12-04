@@ -1,0 +1,190 @@
+{
+  "accuracy": 1.0,
+  "confusion_matrix": [
+    [
+      100,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      100,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      100,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      100,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      100
+    ]
+  ],
+  "matrix_order": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "matrix_rows": "true label",
+  "matrix_columns": "predicted label",
+  "label_names": {
+    "0": "fist",
+    "1": "open hand",
+    "2": "thumb up",
+    "3": "point left",
+    "4": "point right"
+  },
+  "samples_per_label": {
+    "0": 500,
+    "1": 500,
+    "2": 500,
+    "3": 500,
+    "4": 500
+  },
+  "per_label_metrics": {
+    "0": {
+      "name": "fist",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 100
+    },
+    "1": {
+      "name": "open hand",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 100
+    },
+    "2": {
+      "name": "thumb up",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 100
+    },
+    "3": {
+      "name": "point left",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 100
+    },
+    "4": {
+      "name": "point right",
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "support": 100
+    }
+  },
+  "training_samples": 2000,
+  "test_samples": 500,
+  "test_size": 0.2,
+  "random_state": 42,
+  "stratify": true,
+  "n_neighbors": 5,
+  "normalization": {
+    "version": 1,
+    "wrist_index": 0,
+    "scale_indices": [
+      5,
+      17
+    ],
+    "scale_metric": "euclidean_xyz",
+    "minimum_scale": 1e-08,
+    "feature_order": [
+      "x0",
+      "y0",
+      "z0",
+      "x1",
+      "y1",
+      "z1",
+      "x2",
+      "y2",
+      "z2",
+      "x3",
+      "y3",
+      "z3",
+      "x4",
+      "y4",
+      "z4",
+      "x5",
+      "y5",
+      "z5",
+      "x6",
+      "y6",
+      "z6",
+      "x7",
+      "y7",
+      "z7",
+      "x8",
+      "y8",
+      "z8",
+      "x9",
+      "y9",
+      "z9",
+      "x10",
+      "y10",
+      "z10",
+      "x11",
+      "y11",
+      "z11",
+      "x12",
+      "y12",
+      "z12",
+      "x13",
+      "y13",
+      "z13",
+      "x14",
+      "y14",
+      "z14",
+      "x15",
+      "y15",
+      "z15",
+      "x16",
+      "y16",
+      "z16",
+      "x17",
+      "y17",
+      "z17",
+      "x18",
+      "y18",
+      "z18",
+      "x19",
+      "y19",
+      "z19",
+      "x20",
+      "y20",
+      "z20"
+    ]
+  },
+  "input": "raw MediaPipe landmarks in x0,y0,z0,...,x20,y20,z20 order",
+  "versions": {
+    "numpy": "2.4.6",
+    "pandas": "3.0.6",
+    "scikit_learn": "1.9.1",
+    "joblib": "1.6.0"
+  },
+  "csv_sha256": "52811f20f26eee34f2b4226992fb3fc84797f88f6121a5c9b2026fe5fb4e654b",
+  "evaluation_note": "Random frame split; adjacent frames may be similar. Test on a separate recording for real-world accuracy."
+}
