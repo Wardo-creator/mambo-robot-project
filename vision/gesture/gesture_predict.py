@@ -1,4 +1,4 @@
-"""实时识别 FIST / OPEN / THUMB_UP，按 Q 或 Esc 退出。"""
+"""实时识别 FIST / OPEN / V_SIGN，按 Q 或 Esc 退出。"""
 import argparse
 import math
 from pathlib import Path
@@ -21,79 +21,60 @@ LABELS = {
     3: "POINT_LEFT",
     4: "POINT_RIGHT",
 }
-SERIAL_PORT = "COM8"
 BAUDRATE = 9600
-GESTURE_COMMANDS = {
-    "OPEN": "F",
-    "FIST": "S",
-    "THUMB_UP": "B",
-    "POINT_LEFT": "L",
-    "POINT_RIGHT": "R",
-}
-SPEED_COMMANDS = {"LOW": "2", "MEDIUM": "4", "HIGH": "6"}
+TURN_BYTES = {"LEFT": b"\x07", "RIGHT": b"\x08"}
+STOP_BYTE = b"\x03"
 STABLE_FRAMES = 5
-LOW_MAX_HAND_SIZE = 0.14
-MEDIUM_MAX_HAND_SIZE = 0.22
+CONTROL_GESTURES = {"FIST", "OPEN", "V_SIGN"}
 
 
 class SerialController:
-    """只在手势连续稳定五帧且指令改变时发送一个字符。"""
+    """按稳定手势的进入事件触发，V 字只预选方向。"""
 
-    def __init__(self):
+    def __init__(self, port=None):
         self.connection = None
         self.candidate = None
         self.streak = 0
+        self.active_gesture = None
         self.last_command = None
-        self.last_speed_level = None
+        self.direction = "LEFT"
+        if port is None:
+            return
         try:
             self.connection = serial.Serial(
-                SERIAL_PORT, BAUDRATE, timeout=0, write_timeout=0.2)
-            print(f"Wireless serial opened: {SERIAL_PORT} @ {BAUDRATE}", flush=True)
+                port, BAUDRATE, bytesize=serial.EIGHTBITS, parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE, timeout=0, write_timeout=0.2)
+            print(f"Bluetooth serial opened: {port} @ {BAUDRATE}", flush=True)
         except (serial.SerialException, OSError, ValueError) as error:
             print(f"Serial open failed: {error}. Vision-only mode.", flush=True)
 
     def update(self, names):
-        # 一帧只计数一次；没有手、无效手势或多只手时中断连续计数。
-        # 多手仍按原逻辑显示骨架和识别结果，但不选择其中一只来控制车。
-        gesture = names[0] if len(names) == 1 else None
-        if gesture not in GESTURE_COMMANDS:
-            self.candidate = None
-            self.streak = 0
-            return
-        if gesture == self.candidate:
-            self.streak = min(self.streak + 1, STABLE_FRAMES)
-        else:
+        gesture = names[0] if len(names) == 1 and names[0] in CONTROL_GESTURES else None
+        if gesture != self.candidate:
             self.candidate = gesture
-            self.streak = 1
-        command = GESTURE_COMMANDS[gesture]
-        if self.streak < STABLE_FRAMES or command == self.last_command or self.connection is None:
+            self.streak = 0
+        self.streak = min(self.streak + 1, STABLE_FRAMES)
+        if self.streak < STABLE_FRAMES or gesture == self.active_gesture:
+            return
+        self.active_gesture = gesture
+        if gesture is None:
+            return
+        if gesture == "V_SIGN":
+            self.direction = "RIGHT" if self.direction == "LEFT" else "LEFT"
+            print(f"Next turn: {self.direction}", flush=True)
+            return
+        command = STOP_BYTE if gesture == "OPEN" else TURN_BYTES[self.direction]
+        if self.connection is None:
             return
         try:
-            # 无线串口接收单字符，所以只发一个 ASCII 字节，不加换行符。
-            if self.connection.write(command.encode("ascii")) != 1:
+            if self.connection.write(command) != 1:
                 raise serial.SerialException("Incomplete serial write")
-            self.last_command = command
-            print(f"Gesture: {gesture} | TX: {command}", flush=True)
+            self.last_command = f"0x{command[0]:02X}"
+            print(f"Gesture: {gesture} | TX: {self.last_command}", flush=True)
         except (serial.SerialException, OSError) as error:
             print(f"Serial send failed: {error}. Vision-only mode.", flush=True)
             self.close()
 
-    def update_speed(self, names, speed_level):
-        gesture = names[0] if len(names) == 1 else None
-        if (gesture != "OPEN" or self.candidate != "OPEN" or
-                self.streak < STABLE_FRAMES or
-                speed_level == self.last_speed_level or
-                self.connection is None):
-            return
-        command = SPEED_COMMANDS[speed_level]
-        try:
-            if self.connection.write(command.encode("ascii")) != 1:
-                raise serial.SerialException("Incomplete serial write")
-            self.last_speed_level = speed_level
-            print(f"Gesture: OPEN | Speed Level: {speed_level} | TX: {command}", flush=True)
-        except (serial.SerialException, OSError) as error:
-            print(f"Serial send failed: {error}. Vision-only mode.", flush=True)
-            self.close()
 
     def close(self):
         if self.connection is not None:
@@ -116,6 +97,27 @@ def load_classifier():
     return saved_model.named_steps["knn"]
 
 
+def is_v_sign(landmarks):
+    """判断食指和中指伸直分开，同时无名指和小指弯曲。"""
+    def distance(a, b):
+        p, q = landmarks[a], landmarks[b]
+        return math.dist((p.x, p.y, p.z), (q.x, q.y, q.z))
+
+    def straight(mcp, pip, dip, tip):
+        length = distance(mcp, pip) + distance(pip, dip) + distance(dip, tip)
+        return distance(mcp, tip) / length if length > 0 else 0.0
+
+    palm_width = distance(5, 17)
+    return (
+        palm_width > 0
+        and straight(5, 6, 7, 8) >= 0.92
+        and straight(9, 10, 11, 12) >= 0.92
+        and straight(13, 14, 15, 16) <= 0.80
+        and straight(17, 18, 19, 20) <= 0.80
+        and distance(8, 12) >= 0.45 * palm_width
+    )
+
+
 def predict_hand(classifier, landmarks):
     if len(landmarks) != 21:
         return "INVALID HAND"
@@ -125,36 +127,23 @@ def predict_hand(classifier, landmarks):
     except ValueError:
         # 坐标无效或手掌尺度太小时，跳过这一只手，下一帧继续识别。
         return "INVALID HAND"
+    if is_v_sign(landmarks):
+        return "V_SIGN"
     label = int(classifier.predict(normalized)[0])
     return LABELS.get(label, "UNKNOWN")
-
-
-def measure_hand_size(landmarks):
-    """Return the 2D distance between index MCP (5) and pinky MCP (17)."""
-    return math.hypot(
-        landmarks[5].x - landmarks[17].x,
-        landmarks[5].y - landmarks[17].y)
-
-
-def speed_level_for(hand_size):
-    if hand_size < LOW_MAX_HAND_SIZE:
-        return "LOW"
-    if hand_size < MEDIUM_MAX_HAND_SIZE:
-        return "MEDIUM"
-    return "HIGH"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--frames", type=int, default=0, help="Exit after N frames; 0 means unlimited")
+    parser.add_argument('--port', help='Bluetooth outgoing COM port, e.g. COM8. Omit for vision-only mode.')
     args = parser.parse_args()
     classifier = load_classifier()
     cap = None
     last_timestamp = -1
     count = 0
     predictions = 0
-    speed_level = "MEDIUM"
     title = "Gesture Recognition - Q / Esc to quit"
     controller = None
     try:
@@ -162,8 +151,8 @@ def main():
         with create_landmarker() as landmarker:
             cap = open_camera(args.camera)
             cv2.namedWindow(title, cv2.WINDOW_NORMAL)
-            controller = SerialController()
-            print("Gesture recognition ready: FIST / OPEN / THUMB_UP", flush=True)
+            controller = SerialController(args.port)
+            print("Gesture recognition ready: FIST / OPEN / V_SIGN", flush=True)
             while True:
                 ok, frame = cap.read()
                 if not ok:
@@ -180,7 +169,7 @@ def main():
                 for hand in result.hand_landmarks:
                     name = predict_hand(classifier, hand)
                     names.append(name)
-                    predictions += int(name in LABELS.values())
+                    predictions += int(name in LABELS.values() or name == "V_SIGN")
                     # 多只手分别标注，标签放在各自手腕附近。
                     height, width = frame.shape[:2]
                     x = max(5, min(width - 175, int(hand[0].x * width)))
@@ -190,15 +179,6 @@ def main():
                 # 没有手时立刻清除上一次结果，不保留旧标签。
                 status = " / ".join(names) if names else "NO HAND"
                 controller.update(names)
-                hand_size = None
-                if len(names) == 1 and names[0] == "OPEN":
-                    hand_size = measure_hand_size(result.hand_landmarks[0])
-                    speed_level = speed_level_for(hand_size)
-                    print(
-                        f"Gesture: OPEN | Hand Size: {hand_size:.4f} | "
-                        f"Speed Level: {speed_level}",
-                        flush=True)
-                    controller.update_speed(names, speed_level)
                 cv2.putText(frame, f"Gesture: {status}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX,
                             0.8, (0, 255, 255), 2, cv2.LINE_AA)
                 # Command 显示最近成功写入串口的指令，不把未发送的候选结果当成已发送。
@@ -207,11 +187,7 @@ def main():
                 cv2.putText(frame, f"Command: {command_text} | {serial_status} | Stable: {controller.streak}/5",
                             (10, 57), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                             (0, 255, 255), 1, cv2.LINE_AA)
-                hand_size_text = "--" if hand_size is None else f"{hand_size:.4f}"
-                cv2.putText(frame, f"Hand Size: {hand_size_text}", (10, 84),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.65,
-                            (0, 255, 255), 2, cv2.LINE_AA)
-                cv2.putText(frame, f"Speed Level: {speed_level}", (10, 111),
+                cv2.putText(frame, f"Next turn: {controller.direction}", (10, 84),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65,
                             (0, 255, 255), 2, cv2.LINE_AA)
                 cv2.imshow(title, frame)
