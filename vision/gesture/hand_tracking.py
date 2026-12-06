@@ -46,15 +46,18 @@ def create_landmarker():
 
 
 # 依次尝试不同摄像头接口，前一种不行就换下一种。
-def open_camera(index):
+def open_camera(index, width=None, height=None):
     # 实际读一帧，确认摄像头能传回画面。
     for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
         cap = cv2.VideoCapture(index, backend)
         if cap.isOpened():
-            # 释放摄像头，避免继续占用设备。
+            if width is not None and height is not None:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             ok, frame = cap.read()
             if ok:
-                print(f"Camera {index} opened: {frame.shape[1]}x{frame.shape[0]}", flush=True)
+                requested = f" (requested {width}x{height})" if width is not None else ""
+                print(f"Camera {index} opened: {frame.shape[1]}x{frame.shape[0]}{requested}", flush=True)
                 return cap
         # 把识别到的点和连线画到画面上。
         cap.release()

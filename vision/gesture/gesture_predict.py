@@ -32,6 +32,7 @@ class SerialController:
     """按稳定手势的进入事件触发，V 字只预选方向。"""
 
     def __init__(self, port=None):
+        self.started_at = time.monotonic()
         self.connection = None
         self.candidate = None
         self.streak = 0
@@ -48,6 +49,10 @@ class SerialController:
         except (serial.SerialException, OSError, ValueError) as error:
             print(f"Serial open failed: {error}. Vision-only mode.", flush=True)
 
+    def log(self, message):
+        elapsed = time.monotonic() - self.started_at
+        print(f"[{elapsed:7.3f}s] {message}", flush=True)
+
     def update(self, names):
         gesture = names[0] if len(names) == 1 and names[0] in CONTROL_GESTURES else None
         if gesture != self.candidate:
@@ -61,18 +66,20 @@ class SerialController:
             return
         if gesture == "V_SIGN":
             self.direction = "RIGHT" if self.direction == "LEFT" else "LEFT"
-            print(f"Next turn: {self.direction}", flush=True)
+            self.log(f"TRIGGER V_SIGN | next turn: {self.direction} | no TX")
             return
         command = STOP_BYTE if gesture == "OPEN" else TURN_BYTES[self.direction]
+        detail = f"{gesture} {'STOP' if gesture == 'OPEN' else 'START ' + self.direction} | 0x{command[0]:02X}"
         if self.connection is None:
+            self.log(f"TRIGGER {detail} | not sent (offline)")
             return
         try:
             if self.connection.write(command) != 1:
                 raise serial.SerialException("Incomplete serial write")
             self.last_command = f"0x{command[0]:02X}"
-            print(f"Gesture: {gesture} | TX: {self.last_command}", flush=True)
+            self.log(f"TX {detail}")
         except (serial.SerialException, OSError) as error:
-            print(f"Serial send failed: {error}. Vision-only mode.", flush=True)
+            self.log(f"TX FAILED {detail} | {error}. Vision-only mode.")
             self.close()
 
 
@@ -136,9 +143,13 @@ def predict_hand(classifier, landmarks):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0)
+    parser.add_argument("--width", type=int, default=1280, help="Requested camera width (default: 1280)")
+    parser.add_argument("--height", type=int, default=720, help="Requested camera height (default: 720)")
     parser.add_argument("--frames", type=int, default=0, help="Exit after N frames; 0 means unlimited")
     parser.add_argument('--port', help='Bluetooth outgoing COM port, e.g. COM8. Omit for vision-only mode.')
     args = parser.parse_args()
+    if args.width <= 0 or args.height <= 0:
+        parser.error("--width and --height must be positive")
     classifier = load_classifier()
     cap = None
     last_timestamp = -1
@@ -149,7 +160,7 @@ def main():
     try:
         # 复用现有的 Tasks 初始化：内部用 model_asset_buffer 加载模型，兼容中文路径。
         with create_landmarker() as landmarker:
-            cap = open_camera(args.camera)
+            cap = open_camera(args.camera, args.width, args.height)
             cv2.namedWindow(title, cv2.WINDOW_NORMAL)
             controller = SerialController(args.port)
             print("Gesture recognition ready: FIST / OPEN / V_SIGN", flush=True)
