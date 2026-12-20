@@ -72,26 +72,32 @@ def draw_target(frame, track_id, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--video", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--video", type=Path)
+    source.add_argument("--camera", type=int)
+    parser.add_argument("--device", default="cpu")
     parser.add_argument("--select-left", action="store_true",
                         help="Pick the leftmost track in the first frame with tracked people")
     parser.add_argument("--output", type=Path, help="Save annotated MP4 without opening a window")
     args = parser.parse_args()
-    if not args.model.is_file() or not args.video.is_file():
+    if not args.model.is_file() or (args.video and not args.video.is_file()):
         parser.error("Both --model and --video must be existing local files.")
-    if args.output and (not args.select_left or args.output.suffix.lower() != ".mp4"
+    if args.output and (not args.video or not args.select_left or args.output.suffix.lower() != ".mp4"
                         or args.output.exists()):
         parser.error("--output requires --select-left and a new .mp4 path.")
 
     model = YOLO(str(args.model))
-    camera = cv2.VideoCapture(str(args.video))
+    camera = cv2.VideoCapture(str(args.video) if args.video else args.camera)
+    if not args.video:
+        camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
     writer = None
     track_id = None
     seen = missing = frame_count = 0
     was_visible = False
     try:
         fps = camera.get(cv2.CAP_PROP_FPS)
-        if not camera.isOpened() or fps <= 0:
+        if not camera.isOpened() or (args.video and fps <= 0):
             raise RuntimeError("Cannot open video or determine its frame rate.")
         if not args.output:
             cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
@@ -101,7 +107,7 @@ def main():
                 break
             frame_count += 1
             result = model.track(frame, persist=True, tracker="bytetrack.yaml",
-                                 classes=[0], imgsz=640, device="cpu",
+                                 classes=[0], imgsz=640, device=args.device,
                                  retina_masks=True, verbose=False)[0]
             people = tracked_people(result)
             if track_id is None and people:
