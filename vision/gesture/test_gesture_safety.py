@@ -105,3 +105,21 @@ class TimedTest(unittest.TestCase):
         self.assertEqual(self.commands(), [3,7,3])
         self.hold("FIST", .6)
         self.assertEqual(self.commands(), [3,7,3])
+
+    def test_transition_at_camera_rate(self):
+        self.fps = 29.6
+        self.hold("OPEN", .7)
+        self.hold("POINT_RIGHT", .15)
+        self.hold("FIST", .5)
+        self.assertEqual(self.commands(), [3, 7])
+
+    def test_blocked_before_deadline(self):
+        self.fps = 29.6
+        self.c.log = Mock()
+        self.hold("OPEN", 3.25)
+        deadline = self.c.armed_until
+        self.hold("THUMB_UP", .35)
+        self.hold("FIST", .5)
+        self.assertLess(self.now, deadline)
+        self.assertEqual(self.commands(), [3])
+        self.assertIn("BLOCKED FIST | THUMB_UP held", self.c.log.call_args.args[0])

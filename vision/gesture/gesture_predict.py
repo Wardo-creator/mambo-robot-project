@@ -144,6 +144,7 @@ class GestureController(SerialController):
         self.last_frame = None
         self.since = 0
         self.held = 0
+        self.lock_reason = "not armed"
 
     def observe(self, names, pose, now):
         gesture = names[0] if len(names) == 1 else None
@@ -157,7 +158,10 @@ class GestureController(SerialController):
                     or not 0.5 <= width / old <= 2)
         self.previous = pose
         if not pose or gap or jump:
-            reason = "FRAME GAP" if gap else "HAND JUMP" if jump else "HAND LOST/INVALID"
+            reason = "FRAME GAP" if gap else "HAND JUMP" if jump else (
+                "MULTIPLE HANDS" if len(names) > 1 else "INVALID HAND" if names else "NO HAND")
+            if self.turning or self.armed_until:
+                self.lock_reason = reason
             if self.turning:
                 self.stop(reason)
             elif self.armed_until:
@@ -167,6 +171,7 @@ class GestureController(SerialController):
             return
 
         if (self.turning and gesture != "FIST") or (gesture == "OPEN" and self.candidate != "OPEN"):
+            self.lock_reason = f"STOP on {gesture}; hold OPEN 0.5s"
             self.stop(gesture)
         if gesture != self.candidate:
             self.candidate = gesture
@@ -175,6 +180,7 @@ class GestureController(SerialController):
         self.held = now - self.since
         if self.armed_until and now >= self.armed_until:
             self.armed_until = 0
+            self.lock_reason = "timeout"
             self.log("LOCKED timeout")
         if self.active_gesture == gesture:
             return
@@ -187,14 +193,17 @@ class GestureController(SerialController):
                 self.log(f"V_SIGN next turn: {self.direction}")
         elif gesture == "FIST" and self.held >= 0.35:
             if not self.armed_until:
-                self.log("BLOCKED FIST")
+                self.log(f"BLOCKED FIST | {self.lock_reason}")
             else:
                 self.armed_until = 0
                 self.turning = True
                 command = TURN_BYTES[self.direction]
                 self.send(command, f"FIST START {self.direction} | 0x{command[0]:02X}")
         elif gesture not in CONTROL_GESTURES and self.held >= 0.3:
-            self.armed_until = 0
+            if self.armed_until:
+                self.lock_reason = f"{gesture} held {self.held:.3f}s"
+                self.log("LOCKED " + self.lock_reason)
+                self.armed_until = 0
         else:
             return
         self.active_gesture = gesture
