@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="utf-8"?>
+<robot name="four_wheel_drive_car">
+  <!-- Four-Wheel Drive Car Model URDF | Units: meters & kg | Frame: ROS REP-103 (+X forward, +Y left, +Z up, ground z=0) -->
+  <!-- Gear parameters: motor pinion 10T, wheel gear 41T, module 0.5 mm, gear ratio 4.1:1 -->
+  <material name="chassis_blue">
+    <color rgba="0.10 0.46 0.57 1.0"/>
+  </material>
+  <material name="wheel_dark">
+    <color rgba="0.18 0.22 0.27 1.0"/>
+  </material>
+  <material name="brass_gold">
+    <color rgba="0.91 0.65 0.21 1.0"/>
+  </material>
+  <link name="base_footprint"/>
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0.001572 0.000000 0.010339" rpy="0 0 0"/>
+      <mass value="0.074929"/>
+      <inertia ixx="1.056643231e-04" ixy="-2.838499505e-10" ixz="-3.490561895e-07" iyy="9.853307641e-06" iyz="1.371626714e-12" izz="1.116375294e-04"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/base_link.stl" scale="1 1 1"/>
+      </geometry>
+      <material name="chassis_blue"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/base_link.stl" scale="1 1 1"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="front_left_wheel_link">
+    <inertial>
+      <origin xyz="-0.000000 -0.001745 0.000000" rpy="0 0 0"/>
+      <mass value="0.020408"/>
+      <inertia ixx="1.412267095e-06" ixy="1.627891454e-22" ixz="-3.281550209e-23" iyy="1.147312154e-06" iyz="-5.718365981e-23" izz="1.412267095e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/front_left_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/front_left_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="front_left_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_left_wheel_link"/>
+    <origin xyz="0.015250 0.062250 0.012150" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.001" friction="0.001"/>
+  </joint>
+  <link name="rear_left_wheel_link">
+    <inertial>
+      <origin xyz="-0.000000 -0.001745 0.000000" rpy="0 0 0"/>
+      <mass value="0.020408"/>
+      <inertia ixx="1.412267095e-06" ixy="-1.976669113e-22" ixz="-3.337891050e-23" iyy="1.147312154e-06" iyz="-7.369767774e-23" izz="1.412267095e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/rear_left_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/rear_left_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="rear_left_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_left_wheel_link"/>
+    <origin xyz="-0.010250 0.062250 0.012150" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.001" friction="0.001"/>
+  </joint>
+  <link name="front_right_wheel_link">
+    <inertial>
+      <origin xyz="-0.000000 0.001745 0.000000" rpy="0 0 0"/>
+      <mass value="0.020408"/>
+      <inertia ixx="1.412267095e-06" ixy="-4.903743834e-24" ixz="-4.913143370e-23" iyy="1.147312154e-06" iyz="1.181351200e-22" izz="1.412267095e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/front_right_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/front_right_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="front_right_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_right_wheel_link"/>
+    <origin xyz="0.015250 -0.062250 0.012150" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.001" friction="0.001"/>
+  </joint>
+  <link name="rear_right_wheel_link">
+    <inertial>
+      <origin xyz="-0.000000 0.001745 0.000000" rpy="0 0 0"/>
+      <mass value="0.020408"/>
+      <inertia ixx="1.412267095e-06" ixy="4.436974108e-23" ixz="-4.969484211e-23" iyy="1.147312154e-06" iyz="1.218757235e-22" izz="1.412267095e-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/rear_right_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/rear_right_wheel_link.stl" scale="1 1 1"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="rear_right_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_right_wheel_link"/>
+    <origin xyz="-0.010250 -0.062250 0.012150" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.001" friction="0.001"/>
+  </joint>
+  <link name="left_pinion_link">
+    <inertial>
+      <origin xyz="-0.000000 -0.000521 0.000000" rpy="0 0 0"/>
+      <mass value="0.000709"/>
+      <inertia ixx="3.318878272e-09" ixy="-1.057291672e-23" ixz="3.805318608e-26" iyy="2.112342104e-09" iyz="6.930995985e-25" izz="3.318878272e-09"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/left_pinion_link.stl" scale="1 1 1"/>
+      </geometry>
+      <material name="brass_gold"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/left_pinion_link.stl" scale="1 1 1"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="left_pinion_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="left_pinion_link"/>
+    <origin xyz="0.002500 0.051700 0.012150" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.001" friction="0.001"/>
+  </joint>
+  <link name="right_pinion_link">
+    <inertial>
+      <origin xyz="-0.000000 0.000521 0.000000" rpy="0 0 0"/>
+      <mass value="0.000709"/>
+      <inertia ixx="3.318878272e-09" ixy="-6.654190349e-26" ixz="3.831521901e-26" iyy="2.112342104e-09" iyz="-6.132764286e-26" izz="3.318878272e-09"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/right_pinion_link.stl" scale="1 1 1"/>
+      </geometry>
+      <material name="brass_gold"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/right_pinion_link.stl" scale="1 1 1"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="right_pinion_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="right_pinion_link"/>
+    <origin xyz="0.002500 -0.051700 0.012150" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.001" friction="0.001"/>
+  </joint>
+</robot>
