@@ -1,12 +1,12 @@
 ## 二次联调速查（本机）
 
-先上电、确认 HC-05 出站 COM7、关闭串口助手和相机，留出转动空间，安排队友看护电源。双击同目录 start-dog.cmd，或在任意 PowerShell 中运行以下命令。启动时手放在画面外。
+先上电、确认 HC-05 当前出站端口、关闭串口助手和相机，留出转动空间，安排队友看护电源。双击同目录 start-dog.cmd，或在任意 PowerShell 中运行以下命令。启动时手放在画面外。每次启动均列出可用端口，请按 Windows 蓝牙设置中的 HC-05 出站编号输入数字或 COM 加数字，按回车确认。空回车刷新，Q 取消。程序仅检查端口是否存在，无法判断是否选对设备。
 
 ```powershell
-& 'D:\manboDog\.camera-venv\Scripts\python.exe' 'D:\manboDog\mambo-team\vision\gesture\gesture_predict.py' --port COM7
+& 'D:\manboDog\.camera-venv\Scripts\python.exe' 'D:\manboDog\mambo-team\vision\gesture\gesture_predict.py' --choose-port
 ```
 
-确认 CONNECTED 后先张掌检查 TX 0x03，再按下文步骤测试。每次换手势保持约一秒。结束前张掌，确认停稳后按 Q 或 Esc，再断蓝牙。退出、手移出画面都不发送停止指令。离线时由队友现场安全停机。端口变更时使用上面的命令替换 COM7。
+确认 CONNECTED 后先张掌检查 TX 0x03，再按下文步骤测试。每次换手势保持约一秒。结束前张掌，确认停稳后按 Q 或 Esc，再断蓝牙。退出、手移出画面都不发送停止指令。离线时由队友现场安全停机。
 
 ## 进阶演示（不发串口指令）
 
@@ -21,4 +21,5 @@ Set-Location D:\manboDog
 ```
 
 使用 Ultralytics 8.4.228、PyTorch 2.10.0+cu128。单人视频前 18 帧样本训练，最后 4 张内部检查，微调 5 轮。同源检查不能代表泛化效果。另一段双人视频首帧选左侧人物，290 帧均返回目标 ID，抽查换位前后仍为同一人。该统计不代表逐帧身份准确率。
+
 

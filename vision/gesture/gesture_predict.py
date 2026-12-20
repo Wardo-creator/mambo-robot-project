@@ -1,5 +1,7 @@
 """实时识别 FIST / OPEN / V_SIGN，按 Q 或 Esc 退出。"""
 import argparse
+import re
+from serial.tools import list_ports
 import math
 from pathlib import Path
 import time
@@ -140,14 +142,36 @@ def predict_hand(classifier, landmarks):
     return LABELS.get(label, "UNKNOWN")
 
 
+def choose_port():
+    while True:
+        ports = {p.device.upper(): p.description for p in list_ports.comports()}
+        for port, description in sorted(ports.items()):
+            print(f"{port}  {description}")
+        value = input("请输入 HC-05 出站串口号（如 6 或 COM6，回车刷新，Q 退出）：").strip().upper()
+        if value == "Q":
+            return None
+        if not value:
+            continue
+        match = re.fullmatch(r"(?:COM)?([1-9][0-9]*)", value)
+        if match and "COM" + match[1] in ports:
+            return "COM" + match[1]
+        print("串口无效或未列出，请检查蓝牙配对和出站端口后重试。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--width", type=int, default=1280, help="Requested camera width (default: 1280)")
     parser.add_argument("--height", type=int, default=720, help="Requested camera height (default: 720)")
     parser.add_argument("--frames", type=int, default=0, help="Exit after N frames; 0 means unlimited")
-    parser.add_argument('--port', help='Bluetooth outgoing COM port, e.g. COM8. Omit for vision-only mode.')
+    connection = parser.add_mutually_exclusive_group()
+    connection.add_argument('--port', help='Bluetooth outgoing COM port, e.g. COM8. Omit for vision-only mode.')
+    connection.add_argument('--choose-port', action='store_true', help='Prompt for an outgoing Bluetooth port')
     args = parser.parse_args()
+    if args.choose_port:
+        args.port = choose_port()
+        if args.port is None:
+            return
     if args.width <= 0 or args.height <= 0:
         parser.error("--width and --height must be positive")
     classifier = load_classifier()
