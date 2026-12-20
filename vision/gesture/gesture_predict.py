@@ -41,6 +41,8 @@ class SerialController:
         self.active_gesture = None
         self.last_command = None
         self.direction = "LEFT"
+        self.armed_until = 0
+        self.turning = False
         if port is None:
             return
         try:
@@ -55,13 +57,33 @@ class SerialController:
         elapsed = time.monotonic() - self.started_at
         print(f"[{elapsed:7.3f}s] {message}", flush=True)
 
+    def arm(self):
+        if self.candidate == "OPEN" and self.streak >= STABLE_FRAMES:
+            self.armed_until = time.monotonic() + 3
+            self.log("ARMED for one turn within 3s")
+
+    def stop(self, reason):
+        self.armed_until = 0
+        self.turning = False
+        self.send(STOP_BYTE, f"{reason} STOP | 0x03")
+
     def update(self, names):
         gesture = names[0] if len(names) == 1 and names[0] in CONTROL_GESTURES else None
+        if gesture != "FIST" and self.turning:
+            self.stop(" / ".join(names) or "NO HAND")
+            self.active_gesture = gesture if gesture == "OPEN" else None
+            self.candidate = None
+        if len(names) != 1 or gesture == "V_SIGN":
+            self.armed_until = 0
         if gesture != self.candidate:
             self.candidate = gesture
             self.streak = 0
         self.streak = min(self.streak + 1, STABLE_FRAMES)
-        if self.streak < STABLE_FRAMES or gesture == self.active_gesture:
+        if self.streak < STABLE_FRAMES:
+            return
+        if gesture is None:
+            self.armed_until = 0
+        if gesture == self.active_gesture:
             return
         self.active_gesture = gesture
         if gesture is None:
@@ -70,8 +92,18 @@ class SerialController:
             self.direction = "RIGHT" if self.direction == "LEFT" else "LEFT"
             self.log(f"TRIGGER V_SIGN | next turn: {self.direction} | no TX")
             return
-        command = STOP_BYTE if gesture == "OPEN" else TURN_BYTES[self.direction]
-        detail = f"{gesture} {'STOP' if gesture == 'OPEN' else 'START ' + self.direction} | 0x{command[0]:02X}"
+        if gesture == "OPEN":
+            self.stop("OPEN")
+            return
+        if time.monotonic() >= self.armed_until:
+            self.log("BLOCKED FIST | show OPEN and press SPACE first")
+            return
+        self.armed_until = 0
+        self.turning = True
+        command = TURN_BYTES[self.direction]
+        self.send(command, f"FIST START {self.direction} | 0x{command[0]:02X}")
+
+    def send(self, command, detail):
         if self.connection is None:
             self.log(f"TRIGGER {detail} | not sent (offline)")
             return
@@ -81,11 +113,14 @@ class SerialController:
             self.last_command = f"0x{command[0]:02X}"
             self.log(f"TX {detail}")
         except (serial.SerialException, OSError) as error:
+            self.turning = False
             self.log(f"TX FAILED {detail} | {error}. Vision-only mode.")
             self.close()
 
 
     def close(self):
+        if self.turning:
+            self.stop("EXIT")
         if self.connection is not None:
             try:
                 self.connection.close()
@@ -139,6 +174,10 @@ def predict_hand(classifier, landmarks):
     if is_v_sign(landmarks):
         return "V_SIGN"
     label = int(classifier.predict(normalized)[0])
+    if label == 0:
+        distances, _ = classifier.kneighbors(normalized, n_neighbors=5)
+        if distances[0, -1] > 2.3 or classifier.predict_proba(normalized).max() < 0.9:
+            return "UNKNOWN"
     return LABELS.get(label, "UNKNOWN")
 
 
@@ -183,7 +222,7 @@ def main():
     controller = None
     try:
         # 复用现有的 Tasks 初始化：内部用 model_asset_buffer 加载模型，兼容中文路径。
-        with create_landmarker() as landmarker:
+        with create_landmarker(confidence=0.75) as landmarker:
             cap = open_camera(args.camera, args.width, args.height)
             cv2.namedWindow(title, cv2.WINDOW_NORMAL)
             controller = SerialController(args.port)
@@ -225,9 +264,19 @@ def main():
                 cv2.putText(frame, f"Next turn: {controller.direction}", (10, 84),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65,
                             (0, 255, 255), 2, cv2.LINE_AA)
+                hint = "LOCKED: hold OPEN 5 frames + SPACE"
+                if controller.turning:
+                    hint = "Hold FIST to continue | release to STOP"
+                elif time.monotonic() < controller.armed_until:
+                    hint = "ARMED: make FIST now"
+                cv2.putText(frame, hint, (10, 113), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.65, (0, 255, 255), 2, cv2.LINE_AA)
                 cv2.imshow(title, frame)
                 count += 1
-                if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
+                key = cv2.waitKey(1) & 0xFF
+                if key == 32:
+                    controller.arm()
+                if key in (ord("q"), ord("Q"), 27):
                     break
                 if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                     break

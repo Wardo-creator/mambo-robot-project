@@ -26,7 +26,7 @@ def distance(a, b):
         (a.z-b.z)**2
     )
 # 创建手部识别器，后面每帧画面都交给它处理。
-def create_landmarker():
+def create_landmarker(confidence=0.5):
     # 先用 Python 读取模型内容，避开底层读取中文路径的问题。
     options = mp.tasks.vision.HandLandmarkerOptions(
         # 按视频逐帧处理，利用前后帧的信息追踪手。
@@ -36,11 +36,11 @@ def create_landmarker():
         # 找手时的最低置信度；调高会更严格，也可能漏掉手。
         num_hands=2,
         # 判断这片区域里是否确实有手的最低置信度。
-        min_hand_detection_confidence=0.5,
+        min_hand_detection_confidence=confidence,
         # 追踪的最低要求；追踪不可靠时会重新找手。
-        min_hand_presence_confidence=0.5,
+        min_hand_presence_confidence=confidence,
         # 打开指定编号的摄像头，0 通常是默认摄像头。
-        min_tracking_confidence=0.5,
+        min_tracking_confidence=confidence,
     )
     return mp.tasks.vision.HandLandmarker.create_from_options(options)
 
