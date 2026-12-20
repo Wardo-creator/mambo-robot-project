@@ -46,3 +46,62 @@ class SafetyTest(unittest.TestCase):
         self.hold("FIST")
         self.c.close()
         self.assertEqual([x.args[0][0] for x in self.port.write.call_args_list], [3,8,3])
+
+
+class TimedTest(unittest.TestCase):
+    def setUp(self):
+        from gesture_predict import GestureController
+        self.c = GestureController()
+        self.port = self.c.connection = Mock()
+        self.port.write.return_value = 1
+        self.now = 0
+        self.fps = 30
+
+    def hold(self, name, seconds):
+        for _ in range(round(seconds*self.fps)+1):
+            self.c.observe([name], (.4,.4,.15), self.now)
+            self.now += 1/self.fps
+
+    def commands(self):
+        return [call.args[0][0] for call in self.port.write.call_args_list]
+
+    def test_fps(self):
+        for fps in (10, 15, 30, 60):
+            with self.subTest(fps=fps):
+                self.setUp()
+                self.fps = fps
+                self.hold("FIST", 1)
+                self.hold("OPEN", .7)
+                self.hold("V_SIGN", .7)
+                self.hold("FIST", .2)
+                self.assertEqual(self.commands(), [3])
+                self.hold("FIST", .5)
+                self.c.observe([], None, self.now)
+                self.hold("FIST", 1)
+                self.assertEqual(self.commands(), [3,8,3])
+
+    def test_lock(self):
+        for event in ("gap", "jump", "timeout", "multi", "invalid"):
+            with self.subTest(event=event):
+                self.setUp()
+                self.hold("OPEN", .7)
+                if event == "gap":
+                    self.now += .4
+                elif event == "jump":
+                    self.c.observe(["FIST"], (.9,.4,.15), self.now)
+                elif event == "timeout":
+                    self.hold("OPEN", 6)
+                elif event == "multi":
+                    self.c.observe(["OPEN","FIST"], None, self.now)
+                else:
+                    self.hold("UNKNOWN", .5)
+                self.hold("FIST", 1)
+                self.assertEqual(self.commands(), [3])
+
+    def test_stop(self):
+        self.hold("OPEN", .6)
+        self.hold("FIST", .6)
+        self.hold("OPEN", 0)
+        self.assertEqual(self.commands(), [3,7,3])
+        self.hold("FIST", .6)
+        self.assertEqual(self.commands(), [3,7,3])
