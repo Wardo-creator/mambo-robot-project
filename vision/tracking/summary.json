@@ -1,0 +1,12 @@
+{
+  "frames": 2085,
+  "events": {
+    "select": 2,
+    "track": 1615,
+    "lost": 8,
+    "search": 453,
+    "resume": 5,
+    "rebind": 2
+  },
+  "visible": 1624
+}
