@@ -43,6 +43,7 @@ void Move_Init(void);                                           // 初始化运�
 void Move_Start_Continuous(MoveState_t state, uint8_t times);   // 登记动作及轮数，新命令会从第 0 步开始
 void Move_Stop(void);                                           // 让运动状态回到空闲，舵机 PWM 继续输出
 uint8_t Move_IsBusy(void);                                      // 返回当前忙标志
+uint8_t Move_CenterStep(void);
 void Move_Process(void);                                        // 在主循环中反复调用，按时间和步骤推进动作
 
 #endif 

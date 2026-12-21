@@ -2,6 +2,7 @@
 #define __SERVO_H
 #include "main.h"  
 
+extern float Servo_Target[5];
 void Servo_Init(void);// 在定时器初始化后启动五路 PWM 输出
 /* Angle 单位为度，输入范围为 0～180。编号 1～4 控制腿部，5 控制尾部。
  * 编号 1 和 3 做反向换算。具体定时器通道见 Servo.c。

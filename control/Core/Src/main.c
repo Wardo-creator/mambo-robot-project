@@ -25,8 +25,8 @@
  */
 #include "stdio.h"
 #include "OLED.h"
-#include "servo.h"
-#include "Move.h"
+#include "Servo.h"
+#include "RobotControl.h"
 #include "spi.h"
 #include "NRF24L01.h"
 #include <time.h>
@@ -232,45 +232,41 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){
 	}
 }
 
-/* 语音中断只覆盖单槽邮箱。主循环原子取走最新字节，再统一更新动作和表情。 */
-static volatile uint8_t voicePending;
-static volatile uint8_t voiceByte;
-static uint8_t lastCommand;
-static uint8_t radioOwnsMotion;
-static uint32_t lastRadioCommandAt;
-#define RADIO_TIMEOUT_MS 500U
+/* 中断与主循环共享短队列。STOP 和立正单独锁存，队列满也能接收。 */
+typedef struct {
+    uint32_t at;
+    uint8_t cmd;
+    ControlSource source;
+} Input;
+static volatile Input inputs[12];
+static volatile unsigned used;
+static volatile ControlSource stopSource, standSource;
+static volatile uint8_t linkError, voiceRetry;
 
-static uint8_t TakeVoiceCommand(uint8_t *command)
+static void Submit(uint8_t cmd, ControlSource source)
 {
     uint32_t mask = __get_PRIMASK();
-    uint8_t pending;
-
     __disable_irq();
-    pending = voicePending;
-    if (pending)
-    {
-        *command = voiceByte;
-        voicePending = 0U;
-    }
+    if (!cmd) stopSource = source;
+    else if (cmd == 3) standSource = source;
+    else if (used < 12) {
+        inputs[used].cmd = cmd;
+        inputs[used].source = source;
+        inputs[used].at = HAL_GetTick();
+        ++used;
+    } else linkError = 1;
     __set_PRIMASK(mask);
-    return pending;
 }
 
-static uint8_t IsMotionCommand(uint8_t command)
+static void StartVoiceRx(void)
 {
-    return (command >= 0x05U && command <= 0x08U);
+    voiceRetry = 0;
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_data, sizeof(rx_data)) == HAL_OK)
+        __HAL_DMA_DISABLE_IT(huart3.hdmarx, DMA_IT_HT);
+    else voiceRetry = linkError = 1;
 }
 
-static uint8_t IsValidCommand(uint8_t command)
-{
-    return (command >= 0x01U && command <= 0x09U) ||
-           (command >= 0x10U && command <= 0x12U);
-}
-
-/* 蓝牙 DMA 缓冲区与语音独立。主循环只取走最新有效单字节指令。 */
 static uint8_t bluetoothRx[256];
-static volatile uint8_t bluetoothPending;
-static volatile uint8_t bluetoothCommand;
 static volatile uint8_t bluetoothRxRetry;
 volatile uint32_t Bluetooth_RxCount;
 volatile uint8_t Bluetooth_LastCommand;
@@ -281,18 +277,13 @@ volatile uint32_t Bluetooth_EchoTxCount;
 /* 回显结果：-1 尚未发送，0 成功，1 错误，2 忙，3 超时（HAL 状态值）。 */
 volatile int32_t Bluetooth_EchoTxResult = -1;
 
-typedef enum
-{
-    CONTROL_NONE, CONTROL_VOICE, CONTROL_NRF24, CONTROL_BLUETOOTH
-} ControlSource;
-volatile ControlSource CurrentControlSource;
-
 static void StartBluetoothRx(void)
 {
     if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, bluetoothRx, sizeof(bluetoothRx)) == HAL_OK)
         __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
     else
     {
+        linkError = 1;
         ++Bluetooth_RxErrors;
         bluetoothRxRetry = 1U;
     }
@@ -432,6 +423,11 @@ static void RunBluetoothEchoTest(void)
 /* USART2 错误由主循环恢复，USART3 保持原有错误处理。 */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
+    if (huart->Instance == USART3) {
+        voiceRetry = linkError = 1;
+        return;
+    }
+
     if (huart->Instance != USART2)
         return;
 
@@ -448,6 +444,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
         }
 #endif
     }
+    linkError = 1;
     ++Bluetooth_RxErrors;
     bluetoothRxRetry = 1U;
 }
@@ -471,114 +468,70 @@ static void OnBluetoothRx(uint16_t size)
         echoWrite = next;
     }
 #else
-    if (size == 1U && IsValidCommand(bluetoothRx[0]))
-    {
-        bluetoothCommand = bluetoothRx[0];
-        bluetoothPending = 1U;
-        ++Bluetooth_ValidCount;
+    for (uint16_t i = 0; i < size; ++i) {
+        if (Robot_Valid(bluetoothRx[i])) {
+            Submit(bluetoothRx[i], CONTROL_BLUETOOTH);
+            ++Bluetooth_ValidCount;
+        } else ++Bluetooth_InvalidCount;
     }
-    else
-        ++Bluetooth_InvalidCount;
 #endif
     StartBluetoothRx();
 }
 
-static void ApplyCommand(uint8_t cmd, ControlSource source)
-{
-    /* 即使不重启动作，也要更新控制来源并给有效无线运动命令续期。
-       语音或蓝牙接管后，旧的无线超时立即失效。 */
-    CurrentControlSource = source;
-    radioOwnsMotion = source == CONTROL_NRF24 && IsMotionCommand(cmd);
-    if (radioOwnsMotion)
-        lastRadioCommandAt = HAL_GetTick();
-
-    if (cmd == lastCommand && Move_IsBusy())
-        return;
-    lastCommand = cmd;
-
-    switch (cmd) {
-        case 0x01: Face_Mode=0;		Move_Start_Continuous(MOVE_SLEEP, 1); 				break;   // 编号 1，识别命令词“睡觉”，语音回复“晚安，玛卡巴卡”
-        case 0x02: Face_Mode=1; 	Move_Start_Continuous(MOVE_DunXia, 1); 				break;   // 编号 2，识别命令词“蹲下”，语音回复“知道了”
-        case 0x03: Face_Mode=5;	 	Move_Start_Continuous(MOVE_STAND, 1); 				break;   // 编号 3，识别命令词“立正”，语音回复“我立了”
-        case 0x04: Face_Mode=1; 	Move_Start_Continuous(MOVE_PaXia, 1); 				break;   // 编号 4，识别命令词“趴下”，语音回复“你搁这训狗呢”
-        case 0x05: Face_Mode=2; 	Move_Start_Continuous(MOVE_FORWARD, 2); 			break;   // 编号 5，识别命令词“前进”，语音回复“我他妈创死你”
-        case 0x06: Face_Mode=2; 	Move_Start_Continuous(MOVE_BEHIND, 2); 				break;   // 编号 6，识别命令词“后退”，语音回复“请注意倒车，坦克是没有后视镜的”
-        case 0x07: Face_Mode=2; 	Move_Start_Continuous(MOVE_LEFT, 5);			 	break;   // 编号 7，识别命令词“左转”，语音回复“曼波左转”
-        case 0x08: Face_Mode=2; 	Move_Start_Continuous(MOVE_RIGHT, 5); 				break;   // 编号 8，识别命令词“右转”，语音回复“曼波右转”
-        case 0x09: Face_Mode=2;	 	Move_Start_Continuous(MOVE_SHAKE_QIANHOU, 1); 		break;   // 编号 9，识别命令词“摇摆”，语音回复“曼波傻笑”
-        case 0x10: Face_Mode=4; 	Move_Start_Continuous(MOVE_FAST_SHAKE_QIANHOU, 1); 	break;   // 编号 10，识别命令词“加速”，语音回复“wow”
-        case 0x11: Face_Mode=4; 	Move_Start_Continuous(MOVE_FAST_SHAKE_QIANHOU, 1); 	break;   // 编号 11，识别命令词“摇摆加速”，语音回复“欧耶”
-        case 0x12: Face_Mode=2;		Move_Start_Continuous(MOVE_WAG_TAIL, 1);			break;   // 编号 12，识别命令词“摇尾巴”，语音回复“哈基米”
-        default:   Move_Stop(); 														break;  // 未知命令，停止所有动作
-    }
-
-}
-
 static void ProcessCommands(void)
 {
-    uint8_t command;
-    uint8_t pending = TakeVoiceCommand(&command);
-    ControlSource source = CONTROL_VOICE;
-    uint8_t received;
-
-    /* 先采集已挂起的语音，再按 FIFO 顺序读取至多三包。
-       无线包无到达时间戳，按主循环观察顺序择新。
-       轮询期间新到的语音最后采集，避免被这一轮无线数据覆盖。 */
-    /* 与回显测试一样给空闲 FIFO 查询留出间隔，避免主循环反复占用 SPI。
-       每次最多读三个包；语音和 OLED 流程仍每轮运行。 */
     static uint32_t lastRadioPoll;
     uint32_t now = HAL_GetTick();
+    Input batch[12];
+    uint8_t received;
 #if defined(NRF24_CONTROL_LED_TEST)
-    uint32_t rxBefore = NRF24_RxCount;
+    static uint8_t controlFlashes = 2U;
     uint32_t badBefore = NRF24_RxBadLength;
 #endif
-    if (NRF24_Online && (uint32_t)(now - lastRadioPoll) >= 1U)
-    {
+    if (NRF24_Online && now - lastRadioPoll >= 1U) {
         lastRadioPoll = now;
-        for (uint8_t i = 0; i < 3U && NRF24_Receive(&received) == HAL_OK; ++i)
-        {
-            if (IsValidCommand(received))
-            {
-                command = received;
-                source = CONTROL_NRF24;
-                pending = 1U;
-            }
+        for (unsigned i = 0; i < 3 && NRF24_Receive(&received) == HAL_OK; ++i) {
+            if (Robot_Valid(received)) Submit(received, CONTROL_NRF24);
+#if defined(NRF24_CONTROL_LED_TEST)
+            controlFlashes = Robot_Valid(received) ? 3 : 6;
+#endif
         }
     }
 #if defined(NRF24_CONTROL_LED_TEST)
-    /* 默认等候有效命令；保留最近一次有效无线命令的仲裁结果。 */
-    static uint8_t controlFlashes = 2U;
-    if (source == CONTROL_NRF24)
-        controlFlashes = 3U;
-    else if (NRF24_RxBadLength != badBefore)
-        controlFlashes = 5U; /* 已收包，但包内不止一个有效字节或长度为零。 */
-    else if (NRF24_RxCount != rxBefore)
-        controlFlashes = 6U; /* 已收单字节，但不在动作指令表中。 */
+    if (NRF24_RxBadLength != badBefore) controlFlashes = 5;
 #endif
-    if (TakeVoiceCommand(&received))
-    {
-        command = received;
-        source = CONTROL_VOICE;
-        pending = 1U;
-    }
-    /* 蓝牙邮箱最后读取；本轮只提交胜出的指令。 */
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
-    if (bluetoothPending)
-    {
-        command = bluetoothCommand;
-        bluetoothPending = 0U;
-        source = CONTROL_BLUETOOTH;
-        pending = 1U;
-    }
+    unsigned n = used;
+    for (unsigned i = 0; i < n; ++i) batch[i] = inputs[i];
+    uint8_t error = linkError;
+    ControlSource stop = stopSource, stand = standSource;
+    used = linkError = 0;
+    stopSource = standSource = CONTROL_NONE;
 #if defined(BLUETOOTH_CONTROL_LED_TEST)
-    uint32_t rx = Bluetooth_RxCount;
-    uint32_t bad = Bluetooth_InvalidCount;
-    uint32_t errors = Bluetooth_RxErrors;
+    uint32_t rx = Bluetooth_RxCount, bad = Bluetooth_InvalidCount, errors = Bluetooth_RxErrors;
 #endif
     __set_PRIMASK(mask);
-    if (pending)
-        ApplyCommand(command, source);
+    ControlSource source = n ? batch[n-1].source : CONTROL_NONE;
+    if (stop) Robot_Command(0, source = stop, now);
+    else if (error) Robot_Fault();
+    else if (stand) Robot_Command(3, source = stand, now);
+    else {
+        /* 同批运动优先，最新方向胜出。普通动作按接收顺序提交。 */
+        unsigned chosen = n;
+        for (unsigned i = 0; i < n; ++i)
+            if (batch[i].cmd >= 5 && batch[i].cmd <= 8) chosen = i;
+        if (chosen < n) {
+            source = batch[chosen].source;
+            Robot_Command(batch[chosen].cmd, source, batch[chosen].at);
+        } else {
+            for (unsigned i = 0; i < n; ++i)
+                Robot_Command(batch[i].cmd, batch[i].source, batch[i].at);
+        }
+    }
+    (void)source;
+    Robot_Process();
+    if (voiceRetry && huart3.RxState == HAL_UART_STATE_READY) StartVoiceRx();
     ServiceBluetoothRx();
 
 #if defined(BLUETOOTH_CONTROL_LED_TEST)
@@ -603,16 +556,6 @@ static void ProcessCommands(void)
     ShowStatusLED(NRF24_Online ? controlFlashes : 1U);
 #endif
 
-    if (radioOwnsMotion && HAL_GetTick() - lastRadioCommandAt >= RADIO_TIMEOUT_MS)
-    {
-        radioOwnsMotion = 0U;
-        CurrentControlSource = CONTROL_NONE;
-        if (Move_IsBusy())
-        {
-            /* 停止步态，复用原有站立命令回到中立姿态，保持舵机 PWM。 */
-            ApplyCommand(0x03U, CONTROL_NONE);
-        }
-    }
 }
 
 /* DMA 空闲或满缓冲区时按串口实例分发。语音协议仍只读取首字节。 */
@@ -622,18 +565,10 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
         OnBluetoothRx(Size);
     else if (huart->Instance == USART3)
     {
-        if (Size > 0) {
-            voiceByte = rx_data[0];
-            voicePending = 1U;
-        }
-        /* USART3 接收使用普通 DMA 模式，本轮结束后需用同一缓冲区重新启动接收。
-         * 每次启动后关闭 DMA_IT_HT（传输过半中断），保留串口空闲和 DMA 传输完成事件。
-         */
-        HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_data, sizeof(rx_data));// 重新启动接收
-        __HAL_DMA_DISABLE_IT(huart3.hdmarx, DMA_IT_HT);
+        if (Size && Robot_Valid(rx_data[0])) Submit(rx_data[0], CONTROL_VOICE);
+        StartVoiceRx();
     }
 }
-
 
 /* USER CODE END 0 */
 
@@ -740,9 +675,8 @@ int main(void)
 	/* 启动 USART3 的首次接收。三个参数分别是串口句柄、DMA 写入的缓冲区和容量（256 字节）。
 	 * 即使收到的数据不足 256 字节，串口线检测到空闲也能通知应用处理本轮接收。
 	 */
-	HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_data, sizeof(rx_data));// 接收不定长数据
-	__HAL_DMA_DISABLE_IT(huart3.hdmarx, DMA_IT_HT);// 关闭DMA传输过半中断
-	
+    StartVoiceRx();
+
 	/* HAL_TIM_Base_Start_IT 用 htim4 启动基本计数及更新中断，之后 OLED 才有独立的刷新节拍。
 	 */
 	HAL_TIM_Base_Start_IT(&htim4);  // 开启定时器4定时中断
@@ -752,14 +686,8 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  /* 每轮先检查表情刷新，再推进动作。空闲时 Move_Process 直接返回，有任务时按当前动作分派。
-	   * 各动作按状态机步骤执行，用 HAL_GetTick 检查步间等待是否结束，等待期间把控制权交回主循环。
-	   * 因此步间等待不会拖住表情检查，USART3 接收和 TIM4 计数也由各自的中断处理。
-	   */
-	  /* 非阻塞式处理各个任务 */
-      ProcessCommands();
-	  OLED_Proc();         // OLED显示处理
-	  Move_Process();      // 运动控制处理
+    ProcessCommands();
+    OLED_Proc();
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

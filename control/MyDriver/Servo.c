@@ -1,5 +1,7 @@
-﻿#include "servo.h"                  // 舵机驱动接口
+﻿#include "Servo.h"                  // 舵机驱动接口
 #include "tim.h"
+
+float Servo_Target[5] = {90,90,90,90,90};
 
 /**
   * 写入定时器的捕获/比较寄存器 CCR。Compare 的单位是计数节拍。
@@ -51,24 +53,29 @@ void Servo_Init(void)
   */
 void Servo_SetAngle1(float Angle)// TIM1 CH3，反向换算
 {
+    Servo_Target[0] = Angle;
 	Angle = 180 - Angle;
 	PWM_SetCompare1(Angle / 180 * 2000 + 500);	// 写入高电平宽度对应的计数值
 }
 void Servo_SetAngle2(float Angle)// TIM1 CH1
 {
+    Servo_Target[1] = Angle;
 	PWM_SetCompare2(Angle / 180 * 2000 + 500);	// 写入高电平宽度对应的计数值
 }
 void Servo_SetAngle3(float Angle)// TIM1 CH4，反向换算
 {
+    Servo_Target[2] = Angle;
 	Angle = 180 - Angle;
 	PWM_SetCompare3(Angle / 180 * 2000 + 500);	// 写入高电平宽度对应的计数值
 }
 void Servo_SetAngle4(float Angle)// TIM1 CH2
 {
+    Servo_Target[3] = Angle;
 	PWM_SetCompare4(Angle / 180 * 2000 + 500);	// 写入高电平宽度对应的计数值
 }
 void Servo_SetAngle5(float Angle)// TIM2 CH1，尾舵机
 {
+    Servo_Target[4] = Angle;
 	PWM_SetCompare5(Angle / 180 * 2000 + 500);	// 写入高电平宽度对应的计数值
 }
 

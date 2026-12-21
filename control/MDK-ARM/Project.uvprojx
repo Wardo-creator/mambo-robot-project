@@ -611,6 +611,11 @@
               <FilePath>..\MyDriver\Move.c</FilePath>
             </File>
             <File>
+              <FileName>RobotControl.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\MyDriver\RobotControl.c</FilePath>
+            </File>
+            <File>
               <FileName>NRF24L01.c</FileName>
               <FileType>1</FileType>
               <FilePath>../MyDriver/NRF24L01.c</FilePath>

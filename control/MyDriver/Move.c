@@ -1,5 +1,5 @@
 #include "Move.h"
-#include "servo.h"
+#include "Servo.h"
 
 /* 运动模块把动作拆成多个步骤，每次由主循环调用 Move_Process 推进。
  * 上电先用 Servo_Init 启动舵机 PWM，再用 Move_Init 初始化状态；启动命令只登记动作。
@@ -26,11 +26,12 @@ void Move_Init(void) {
 }
 
 /* 接到新命令时，从步骤 0 开始并重置执行次数和计时基准。
- * 这里不写舵机角度，delay_ms 也沿用此前的值，直到动作步骤重新设置。
+ * 这里不写舵机角度，首步无需等待上一动作的延时。
  */
 // 启动动作: times=0连续模式, times=1单次, times>1指定次数
 void Move_Start_Continuous(MoveState_t state, uint8_t times) {
     g_move_ctrl.current_state = state;
+    g_move_ctrl.delay_ms = 0;
     g_move_ctrl.step = 0;
     g_move_ctrl.last_time = HAL_GetTick();
     g_move_ctrl.is_busy = (state != MOVE_IDLE);
@@ -136,33 +137,44 @@ static void Process_Behind(void) {
     }
 }
 
-/* 先调整舵机 1 和 4，再调整舵机 2 和 3，随后按相同的分组顺序回中。
- */
-// 左转动作
-static void Process_Left(void) {
-    if (!Check_Delay()) return;
-	
-    switch (g_move_ctrl.step) {
-        case 0: Servo_SetAngle1(45); 	Servo_SetAngle4(135);	 g_move_ctrl.delay_ms = movedelay; g_move_ctrl.step++; break;
-        case 1: Servo_SetAngle2(45); 	Servo_SetAngle3(135); 	 g_move_ctrl.delay_ms = movedelay; g_move_ctrl.step++; break;
-        case 2: Servo_SetAngle1(90);	 Servo_SetAngle4(90);	 g_move_ctrl.delay_ms = movedelay; g_move_ctrl.step++; break;
-        case 3: Servo_SetAngle2(90); 	Servo_SetAngle3(90);	 g_move_ctrl.delay_ms = movedelay; g_move_ctrl.step++; break;
-        case 4: if (!(g_move_ctrl.completed_repeats + 1 < g_move_ctrl.target_repeats))	Face_Mode=1;	Check_Repeat_And_Continue(); break;
-    }
+/* 每次最多改变 9 度，按最后发出的角度推进，无位置反馈。 */
+static uint8_t Approach(unsigned i, float target)
+{
+    static void (*const set[])(float) = {Servo_SetAngle1, Servo_SetAngle2,
+        Servo_SetAngle3, Servo_SetAngle4, Servo_SetAngle5};
+    float current = Servo_Target[i];
+    if (current == target) return 1;
+    if (target > current + 9) set[i](current + 9);
+    else if (target < current - 9) set[i](current - 9);
+    else set[i](target);
+    return Servo_Target[i] == target;
 }
 
-/* 使用与左转相同的目标角度，但先调整舵机 2 和 3，再调整舵机 1 和 4。
- */
-// 右转动作
-static void Process_Right(void) {
+uint8_t Move_CenterStep(void)
+{
+    uint8_t done = 1;
+    for (unsigned i = 0; i < 5; ++i)
+        done &= Approach(i, 90);
+    return done;
+}
+
+static void Process_Turn(void)
+{
+    unsigned step = g_move_ctrl.step;
+    unsigned pair = (step & 1U) ^ (g_move_ctrl.current_state == MOVE_RIGHT);
     if (!Check_Delay()) return;
-	
-    switch (g_move_ctrl.step) {
-        case 0: Servo_SetAngle2(45); 	Servo_SetAngle3(135); 	g_move_ctrl.delay_ms = movedelay; 	g_move_ctrl.step++; break;
-        case 1: Servo_SetAngle1(45); 	Servo_SetAngle4(135); 	g_move_ctrl.delay_ms = movedelay; 	g_move_ctrl.step++; break;
-        case 2: Servo_SetAngle2(90); 	Servo_SetAngle3(90); 	g_move_ctrl.delay_ms = movedelay; 	g_move_ctrl.step++; break;
-        case 3: Servo_SetAngle1(90); 	Servo_SetAngle4(90); 	g_move_ctrl.delay_ms = movedelay;	g_move_ctrl.step++; break;
-        case 4: if (!(g_move_ctrl.completed_repeats + 1 < g_move_ctrl.target_repeats))	Face_Mode=1;	Check_Repeat_And_Continue(); break;
+    if (step == 4) {
+        Check_Repeat_And_Continue();
+        if (!Move_IsBusy()) Face_Mode = 1;
+        g_move_ctrl.delay_ms = 0;
+        return;
+    }
+    uint8_t done = Approach(pair, step < 2 ? 45 : 90);
+    done &= Approach(3 - pair, step < 2 ? 135 : 90);
+    g_move_ctrl.delay_ms = 20;
+    if (done) {
+        ++g_move_ctrl.step;
+        if (movedelay > 100) g_move_ctrl.delay_ms = movedelay - 80;
     }
 }
 
@@ -311,8 +323,8 @@ void Move_Process(void) {
         case MOVE_PaXia:          		Process_PaXia();        		break;
         case MOVE_FORWARD:        		Process_Forward();      		break;
         case MOVE_BEHIND:         		Process_Behind();       		break;
-        case MOVE_LEFT:           		Process_Left();         		break;
-        case MOVE_RIGHT:          		Process_Right();        		break;
+        case MOVE_LEFT:           		Process_Turn();         		break;
+        case MOVE_RIGHT:          		Process_Turn();        		break;
         case MOVE_SHAKE_QIANHOU:  		Process_Shake_QianHou(); 		break;
 		case MOVE_FAST_SHAKE_QIANHOU:	Process_FAST_Shake_QianHou();	break;
         case MOVE_WAG_TAIL:       		Process_Wag_Tail();    			break;
